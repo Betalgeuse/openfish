@@ -122,10 +122,15 @@ LLM_API_KEY=your_api_key
 LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 LLM_MODEL_NAME=qwen-plus
 
-# Zep Cloud Configuration
-# Free monthly quota is sufficient for simple usage: https://app.getzep.com/
-ZEP_API_KEY=your_zep_api_key
+# Graphiti + Neo4j graph memory configuration
+# Source deployment: bolt://localhost:7687
+# If Neo4j runs as a sibling Docker Compose service, switch to: bolt://neo4j:7687
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=your_neo4j_password
 ```
+
+> The official Graphiti Python package is `graphiti-core`, and upstream setup targets Neo4j 5.26+.
 
 #### 2. Install Dependencies
 
@@ -142,6 +147,13 @@ npm run setup
 
 # Install Python dependencies (backend, auto-creates virtual environment)
 npm run setup:backend
+```
+
+If you need to install the Graphiti runtime dependencies manually, run (`neo4j` is already included in the default dependencies):
+
+```bash
+cd backend
+uv add graphiti-core
 ```
 
 #### 3. Start Services
@@ -167,6 +179,8 @@ npm run frontend  # Start frontend only
 ```bash
 # 1. Configure environment variables (same as source deployment)
 cp .env.example .env
+
+# If the app container should reach a separate Neo4j container, change NEO4J_URI to bolt://neo4j:7687
 
 # 2. Pull image and start
 docker compose up -d

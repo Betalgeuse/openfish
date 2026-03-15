@@ -122,10 +122,15 @@ LLM_API_KEY=your_api_key
 LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 LLM_MODEL_NAME=qwen-plus
 
-# Zep Cloud 配置
-# 每月免费额度即可支撑简单使用：https://app.getzep.com/
-ZEP_API_KEY=your_zep_api_key
+# Graphiti + Neo4j 图谱记忆配置
+# 本地源码运行：bolt://localhost:7687
+# Docker Compose 内挂 Neo4j 时请改成：bolt://neo4j:7687
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=your_neo4j_password
 ```
+
+> Graphiti 官方 Python 包为 `graphiti-core`，上游文档要求 Neo4j 5.26+。
 
 #### 2. 安装依赖
 
@@ -142,6 +147,13 @@ npm run setup
 
 # 安装 Python 依赖（后端，自动创建虚拟环境）
 npm run setup:backend
+```
+
+如需手动补齐 Graphiti 运行依赖，可执行（`neo4j` 已包含在默认依赖中）：
+
+```bash
+cd backend
+uv add graphiti-core
 ```
 
 #### 3. 启动服务
@@ -167,6 +179,8 @@ npm run frontend  # 仅启动前端
 ```bash
 # 1. 配置环境变量（同源码部署）
 cp .env.example .env
+
+# 如果容器内应用需要访问独立 Neo4j 容器，请把 NEO4J_URI 改为 bolt://neo4j:7687
 
 # 2. 拉取镜像并启动
 docker compose up -d

@@ -1,21 +1,29 @@
 """
 图谱构建服务
-接口2：使用Zep API构建Standalone Graph
+接口2：使用 Graphiti + Neo4j 构建图谱
 """
 
-import os
 import uuid
-import time
 import threading
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from zep_cloud.client import Zep
-from zep_cloud import EpisodeData, EntityEdgeSourceTarget
+from pydantic import BaseModel, Field
 
 from ..config import Config
 from ..models.task import TaskManager, TaskStatus
-from ..utils.zep_paging import fetch_all_nodes, fetch_all_edges
+from ..utils.graphiti_runtime import (
+    close_graphiti_client,
+    create_graphiti_client,
+    run_graphiti_async,
+)
+from ..utils.zep_paging import (
+    close_graph_reader,
+    create_neo4j_graph_reader,
+    fetch_all_edges,
+    fetch_all_nodes,
+)
 from .text_processor import TextProcessor
 
 
@@ -36,19 +44,150 @@ class GraphInfo:
         }
 
 
+@dataclass
+class GraphitiOntology:
+    """Graphiti 本体缓存。"""
+
+    entity_types: Dict[str, type[BaseModel]] = field(default_factory=dict)
+    edge_types: Dict[str, type[BaseModel]] = field(default_factory=dict)
+    edge_type_map: Dict[tuple[str, str], List[str]] = field(default_factory=dict)
+
+
 class GraphBuilderService:
     """
     图谱构建服务
-    负责调用Zep API构建知识图谱
+    负责调用 Graphiti + Neo4j 构建知识图谱
     """
     
     def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or Config.ZEP_API_KEY
-        if not self.api_key:
-            raise ValueError("ZEP_API_KEY 未配置")
-        
-        self.client = Zep(api_key=self.api_key)
+        self.api_key = api_key
+        if not Config.LLM_API_KEY:
+            raise ValueError("LLM_API_KEY 未配置")
+
+        self.graph_reader = create_neo4j_graph_reader()
+        self._graphiti_client = None
+        self._ontology_cache: Dict[str, GraphitiOntology] = {}
         self.task_manager = TaskManager()
+
+    def __del__(self) -> None:
+        try:
+            if self._graphiti_client is not None:
+                close_graphiti_client(self._graphiti_client)
+        except Exception:
+            pass
+
+        try:
+            close_graph_reader(self.graph_reader)
+        except Exception:
+            pass
+
+    def _load_graphiti_sdk(self) -> Dict[str, Any]:
+        try:
+            from graphiti_core.cross_encoder.openai_reranker_client import OpenAIRerankerClient
+            from graphiti_core.embedder.openai import OpenAIEmbedder, OpenAIEmbedderConfig
+            from graphiti_core.llm_client import LLMConfig, OpenAIClient
+            from graphiti_core.nodes import EpisodeType
+            from graphiti_core.utils.bulk_utils import RawEpisode
+        except ImportError as exc:
+            raise RuntimeError(
+                "graphiti-core 未安装。当前默认环境因 camel-oasis / neo4j 版本冲突不会自动安装 "
+                "graphiti-core；请在迁移环境中手动安装 graphiti-core 后再运行图谱构建。"
+            ) from exc
+
+        return {
+            "LLMConfig": LLMConfig,
+            "OpenAIClient": OpenAIClient,
+            "OpenAIEmbedder": OpenAIEmbedder,
+            "OpenAIEmbedderConfig": OpenAIEmbedderConfig,
+            "OpenAIRerankerClient": OpenAIRerankerClient,
+            "EpisodeType": EpisodeType,
+            "RawEpisode": RawEpisode,
+        }
+
+    def _get_graphiti_client(self) -> Any:
+        if self._graphiti_client is not None:
+            return self._graphiti_client
+
+        sdk = self._load_graphiti_sdk()
+        llm_config = sdk["LLMConfig"](
+            api_key=Config.LLM_API_KEY,
+            model=Config.LLM_MODEL_NAME,
+            small_model=Config.LLM_MODEL_NAME,
+            base_url=Config.LLM_BASE_URL,
+        )
+        embedder_config = sdk["OpenAIEmbedderConfig"](
+            api_key=Config.LLM_API_KEY,
+            base_url=Config.LLM_BASE_URL,
+        )
+
+        self._graphiti_client = create_graphiti_client(
+            llm_client=sdk["OpenAIClient"](config=llm_config),
+            embedder=sdk["OpenAIEmbedder"](config=embedder_config),
+            cross_encoder=sdk["OpenAIRerankerClient"](config=llm_config),
+        )
+        return self._graphiti_client
+
+    @staticmethod
+    def _safe_attr_name(attr_name: str) -> str:
+        reserved_names = {'uuid', 'name', 'group_id', 'name_embedding', 'summary', 'created_at'}
+        return f"entity_{attr_name}" if attr_name.lower() in reserved_names else attr_name
+
+    def _build_graphiti_ontology(self, ontology: Dict[str, Any]) -> GraphitiOntology:
+        entity_types: Dict[str, type[BaseModel]] = {}
+        edge_types: Dict[str, type[BaseModel]] = {}
+        edge_type_map: Dict[tuple[str, str], List[str]] = {}
+
+        for entity_def in ontology.get("entity_types", []):
+            name = entity_def["name"]
+            description = entity_def.get("description", f"A {name} entity.")
+            attrs: Dict[str, Any] = {"__doc__": description}
+            annotations: Dict[str, Any] = {}
+
+            for attr_def in entity_def.get("attributes", []):
+                attr_name = self._safe_attr_name(attr_def["name"])
+                attr_desc = attr_def.get("description", attr_name)
+                attrs[attr_name] = Field(default=None, description=attr_desc)
+                annotations[attr_name] = Optional[str]
+
+            attrs["__annotations__"] = annotations
+            class_name = ''.join(word.capitalize() for word in name.split('_'))
+            entity_model = type(class_name, (BaseModel,), attrs)
+            entity_model.__doc__ = description
+            entity_types[name] = entity_model
+
+        for edge_def in ontology.get("edge_types", []):
+            name = edge_def["name"]
+            description = edge_def.get("description", f"A {name} relationship.")
+            attrs = {"__doc__": description}
+            annotations: Dict[str, Any] = {}
+
+            for attr_def in edge_def.get("attributes", []):
+                attr_name = self._safe_attr_name(attr_def["name"])
+                attr_desc = attr_def.get("description", attr_name)
+                attrs[attr_name] = Field(default=None, description=attr_desc)
+                annotations[attr_name] = Optional[str]
+
+            attrs["__annotations__"] = annotations
+            class_name = ''.join(word.capitalize() for word in name.split('_'))
+            edge_model = type(class_name, (BaseModel,), attrs)
+            edge_model.__doc__ = description
+            edge_types[name] = edge_model
+
+            source_targets = edge_def.get("source_targets") or [{"source": "Entity", "target": "Entity"}]
+            for source_target in source_targets:
+                key = (
+                    source_target.get("source", "Entity"),
+                    source_target.get("target", "Entity"),
+                )
+                edge_type_map.setdefault(key, [])
+                if name not in edge_type_map[key]:
+                    edge_type_map[key].append(name)
+
+        return GraphitiOntology(
+            entity_types=entity_types,
+            edge_types=edge_types,
+            edge_type_map=edge_type_map,
+        )
     
     def build_graph_async(
         self,
@@ -147,11 +286,11 @@ class GraphBuilderService:
                 )
             )
             
-            # 5. 等待Zep处理完成
+            # 5. Graphiti add_episode_bulk 已同步完成，此处保留进度桥接
             self.task_manager.update_task(
                 task_id,
                 progress=60,
-                message="等待Zep处理数据..."
+                message="等待 Graphiti 写入完成..."
             )
             
             self._wait_for_episodes(
@@ -185,105 +324,14 @@ class GraphBuilderService:
             self.task_manager.fail_task(task_id, error_msg)
     
     def create_graph(self, name: str) -> str:
-        """创建Zep图谱（公开方法）"""
+        """初始化 Graphiti/Neo4j 图谱分区（公开方法）。"""
         graph_id = f"mirofish_{uuid.uuid4().hex[:16]}"
-        
-        self.client.graph.create(
-            graph_id=graph_id,
-            name=name,
-            description="MiroFish Social Simulation Graph"
-        )
-        
+        run_graphiti_async(lambda: self._get_graphiti_client().build_indices_and_constraints())
         return graph_id
     
     def set_ontology(self, graph_id: str, ontology: Dict[str, Any]):
-        """设置图谱本体（公开方法）"""
-        import warnings
-        from typing import Optional
-        from pydantic import Field
-        from zep_cloud.external_clients.ontology import EntityModel, EntityText, EdgeModel
-        
-        # 抑制 Pydantic v2 关于 Field(default=None) 的警告
-        # 这是 Zep SDK 要求的用法，警告来自动态类创建，可以安全忽略
-        warnings.filterwarnings('ignore', category=UserWarning, module='pydantic')
-        
-        # Zep 保留名称，不能作为属性名
-        RESERVED_NAMES = {'uuid', 'name', 'group_id', 'name_embedding', 'summary', 'created_at'}
-        
-        def safe_attr_name(attr_name: str) -> str:
-            """将保留名称转换为安全名称"""
-            if attr_name.lower() in RESERVED_NAMES:
-                return f"entity_{attr_name}"
-            return attr_name
-        
-        # 动态创建实体类型
-        entity_types = {}
-        for entity_def in ontology.get("entity_types", []):
-            name = entity_def["name"]
-            description = entity_def.get("description", f"A {name} entity.")
-            
-            # 创建属性字典和类型注解（Pydantic v2 需要）
-            attrs = {"__doc__": description}
-            annotations = {}
-            
-            for attr_def in entity_def.get("attributes", []):
-                attr_name = safe_attr_name(attr_def["name"])  # 使用安全名称
-                attr_desc = attr_def.get("description", attr_name)
-                # Zep API 需要 Field 的 description，这是必需的
-                attrs[attr_name] = Field(description=attr_desc, default=None)
-                annotations[attr_name] = Optional[EntityText]  # 类型注解
-            
-            attrs["__annotations__"] = annotations
-            
-            # 动态创建类
-            entity_class = type(name, (EntityModel,), attrs)
-            entity_class.__doc__ = description
-            entity_types[name] = entity_class
-        
-        # 动态创建边类型
-        edge_definitions = {}
-        for edge_def in ontology.get("edge_types", []):
-            name = edge_def["name"]
-            description = edge_def.get("description", f"A {name} relationship.")
-            
-            # 创建属性字典和类型注解
-            attrs = {"__doc__": description}
-            annotations = {}
-            
-            for attr_def in edge_def.get("attributes", []):
-                attr_name = safe_attr_name(attr_def["name"])  # 使用安全名称
-                attr_desc = attr_def.get("description", attr_name)
-                # Zep API 需要 Field 的 description，这是必需的
-                attrs[attr_name] = Field(description=attr_desc, default=None)
-                annotations[attr_name] = Optional[str]  # 边属性用str类型
-            
-            attrs["__annotations__"] = annotations
-            
-            # 动态创建类
-            class_name = ''.join(word.capitalize() for word in name.split('_'))
-            edge_class = type(class_name, (EdgeModel,), attrs)
-            edge_class.__doc__ = description
-            
-            # 构建source_targets
-            source_targets = []
-            for st in edge_def.get("source_targets", []):
-                source_targets.append(
-                    EntityEdgeSourceTarget(
-                        source=st.get("source", "Entity"),
-                        target=st.get("target", "Entity")
-                    )
-                )
-            
-            if source_targets:
-                edge_definitions[name] = (edge_class, source_targets)
-        
-        # 调用Zep API设置本体
-        if entity_types or edge_definitions:
-            self.client.graph.set_ontology(
-                graph_ids=[graph_id],
-                entities=entity_types if entity_types else None,
-                edges=edge_definitions if edge_definitions else None,
-            )
+        """缓存 Graphiti 所需的动态本体模型。"""
+        self._ontology_cache[graph_id] = self._build_graphiti_ontology(ontology)
     
     def add_text_batches(
         self,
@@ -292,7 +340,10 @@ class GraphBuilderService:
         batch_size: int = 3,
         progress_callback: Optional[Callable] = None
     ) -> List[str]:
-        """分批添加文本到图谱，返回所有 episode 的 uuid 列表"""
+        """分批添加文本到图谱，返回所有 episode 的 uuid 列表。"""
+        sdk = self._load_graphiti_sdk()
+        schema = self._ontology_cache.get(graph_id, GraphitiOntology())
+        graphiti = self._get_graphiti_client()
         episode_uuids = []
         total_chunks = len(chunks)
         
@@ -308,28 +359,33 @@ class GraphBuilderService:
                     progress
                 )
             
-            # 构建episode数据
+            reference_time = datetime.now(timezone.utc)
             episodes = [
-                EpisodeData(data=chunk, type="text")
-                for chunk in batch_chunks
+                sdk["RawEpisode"](
+                    name=f"{graph_id}_chunk_{i + offset + 1}",
+                    content=chunk,
+                    source_description="MiroFish text chunk",
+                    source=sdk["EpisodeType"].text,
+                    reference_time=reference_time,
+                )
+                for offset, chunk in enumerate(batch_chunks)
             ]
             
-            # 发送到Zep
             try:
-                batch_result = self.client.graph.add_batch(
-                    graph_id=graph_id,
-                    episodes=episodes
+                batch_result = run_graphiti_async(
+                    lambda episodes=episodes: graphiti.add_episode_bulk(
+                        bulk_episodes=episodes,
+                        group_id=graph_id,
+                        entity_types=schema.entity_types or None,
+                        edge_types=schema.edge_types or None,
+                        edge_type_map=schema.edge_type_map or None,
+                    )
                 )
                 
-                # 收集返回的 episode uuid
-                if batch_result and isinstance(batch_result, list):
-                    for ep in batch_result:
-                        ep_uuid = getattr(ep, 'uuid_', None) or getattr(ep, 'uuid', None)
-                        if ep_uuid:
-                            episode_uuids.append(ep_uuid)
-                
-                # 避免请求过快
-                time.sleep(1)
+                for episode in getattr(batch_result, "episodes", []) or []:
+                    ep_uuid = getattr(episode, 'uuid_', None) or getattr(episode, 'uuid', None)
+                    if ep_uuid:
+                        episode_uuids.append(ep_uuid)
                 
             except Exception as e:
                 if progress_callback:
@@ -344,63 +400,23 @@ class GraphBuilderService:
         progress_callback: Optional[Callable] = None,
         timeout: int = 600
     ):
-        """等待所有 episode 处理完成（通过查询每个 episode 的 processed 状态）"""
-        if not episode_uuids:
-            if progress_callback:
+        """Graphiti add_episode(_bulk) 为同步等待结果，无需额外轮询。"""
+        if progress_callback:
+            if not episode_uuids:
                 progress_callback("无需等待（没有 episode）", 1.0)
-            return
-        
-        start_time = time.time()
-        pending_episodes = set(episode_uuids)
-        completed_count = 0
-        total_episodes = len(episode_uuids)
-        
-        if progress_callback:
-            progress_callback(f"开始等待 {total_episodes} 个文本块处理...", 0)
-        
-        while pending_episodes:
-            if time.time() - start_time > timeout:
-                if progress_callback:
-                    progress_callback(
-                        f"部分文本块超时，已完成 {completed_count}/{total_episodes}",
-                        completed_count / total_episodes
-                    )
-                break
-            
-            # 检查每个 episode 的处理状态
-            for ep_uuid in list(pending_episodes):
-                try:
-                    episode = self.client.graph.episode.get(uuid_=ep_uuid)
-                    is_processed = getattr(episode, 'processed', False)
-                    
-                    if is_processed:
-                        pending_episodes.remove(ep_uuid)
-                        completed_count += 1
-                        
-                except Exception as e:
-                    # 忽略单个查询错误，继续
-                    pass
-            
-            elapsed = int(time.time() - start_time)
-            if progress_callback:
+            else:
                 progress_callback(
-                    f"Zep处理中... {completed_count}/{total_episodes} 完成, {len(pending_episodes)} 待处理 ({elapsed}秒)",
-                    completed_count / total_episodes if total_episodes > 0 else 0
+                    f"Graphiti 写入已完成，无需轮询 ({len(episode_uuids)} 个 episode)",
+                    1.0
                 )
-            
-            if pending_episodes:
-                time.sleep(3)  # 每3秒检查一次
-        
-        if progress_callback:
-            progress_callback(f"处理完成: {completed_count}/{total_episodes}", 1.0)
     
     def _get_graph_info(self, graph_id: str) -> GraphInfo:
         """获取图谱信息"""
         # 获取节点（分页）
-        nodes = fetch_all_nodes(self.client, graph_id)
+        nodes = fetch_all_nodes(self.graph_reader, graph_id)
 
         # 获取边（分页）
-        edges = fetch_all_edges(self.client, graph_id)
+        edges = fetch_all_edges(self.graph_reader, graph_id)
 
         # 统计实体类型
         entity_types = set()
@@ -427,8 +443,8 @@ class GraphBuilderService:
         Returns:
             包含nodes和edges的字典，包括时间信息、属性等详细数据
         """
-        nodes = fetch_all_nodes(self.client, graph_id)
-        edges = fetch_all_edges(self.client, graph_id)
+        nodes = fetch_all_nodes(self.graph_reader, graph_id)
+        edges = fetch_all_edges(self.graph_reader, graph_id)
 
         # 创建节点映射用于获取节点名称
         node_map = {}
@@ -496,5 +512,13 @@ class GraphBuilderService:
     
     def delete_graph(self, graph_id: str):
         """删除图谱"""
-        self.client.graph.delete(graph_id=graph_id)
-
+        self._ontology_cache.pop(graph_id, None)
+        with self.graph_reader.driver.session() as session:
+            session.run(
+                """
+                MATCH (n)
+                WHERE n.group_id = $graph_id
+                DETACH DELETE n
+                """,
+                graph_id=graph_id,
+            ).consume()
