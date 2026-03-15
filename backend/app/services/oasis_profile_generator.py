@@ -1,9 +1,9 @@
 """
 OASIS Agent Profile生成器
-将Zep图谱中的实体转换为OASIS模拟平台所需的Agent Profile格式
+将图谱中的实体转换为OASIS模拟平台所需的Agent Profile格式
 
 优化改进：
-1. 调用Zep检索功能二次丰富节点信息
+1. 调用Graphiti检索功能二次丰富节点信息
 2. 优化提示词生成非常详细的人设
 3. 区分个人实体和抽象群体实体
 """
@@ -16,10 +16,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from openai import OpenAI
-from zep_cloud.client import Zep
 
 from ..config import Config
 from ..utils.logger import get_logger
+from ..utils.graphiti_runtime import (
+    create_graphiti_client,
+    run_graphiti_async,
+    close_graphiti_client,
+)
 from .zep_entity_reader import EntityNode, ZepEntityReader
 
 logger = get_logger('mirofish.oasis_profile')
@@ -142,11 +146,11 @@ class OasisAgentProfile:
 class OasisProfileGenerator:
     """
     OASIS Profile生成器
-    
-    将Zep图谱中的实体转换为OASIS模拟所需的Agent Profile
-    
+
+    将图谱中的实体转换为OASIS模拟所需的Agent Profile
+
     优化特性：
-    1. 调用Zep图谱检索功能获取更丰富的上下文
+    1. 调用Graphiti图谱检索功能获取更丰富的上下文
     2. 生成非常详细的人设（包括基本信息、职业经历、性格特征、社交媒体行为等）
     3. 区分个人实体和抽象群体实体
     """
@@ -178,7 +182,7 @@ class OasisProfileGenerator:
     ]
     
     def __init__(
-        self, 
+        self,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         model_name: Optional[str] = None,
@@ -188,25 +192,19 @@ class OasisProfileGenerator:
         self.api_key = api_key or Config.LLM_API_KEY
         self.base_url = base_url or Config.LLM_BASE_URL
         self.model_name = model_name or Config.LLM_MODEL_NAME
-        
+
         if not self.api_key:
             raise ValueError("LLM_API_KEY 未配置")
-        
+
         self.client = OpenAI(
             api_key=self.api_key,
             base_url=self.base_url
         )
-        
-        # Zep客户端用于检索丰富上下文
-        self.zep_api_key = zep_api_key or Config.ZEP_API_KEY
-        self.zep_client = None
+
+        # Graphiti客户端用于检索丰富上下文（延迟初始化）
+        self._graphiti_client = None
+        self._graphiti_sdk = None
         self.graph_id = graph_id
-        
-        if self.zep_api_key:
-            try:
-                self.zep_client = Zep(api_key=self.zep_api_key)
-            except Exception as e:
-                logger.warning(f"Zep客户端初始化失败: {e}")
     
     def generate_profile_from_entity(
         self, 
@@ -215,10 +213,10 @@ class OasisProfileGenerator:
         use_llm: bool = True
     ) -> OasisAgentProfile:
         """
-        从Zep实体生成OASIS Agent Profile
-        
+        从图谱实体生成OASIS Agent Profile
+
         Args:
-            entity: Zep实体节点
+            entity: 图谱实体节点
             user_id: 用户ID（用于OASIS）
             use_llm: 是否使用LLM生成详细人设
             
@@ -282,132 +280,119 @@ class OasisProfileGenerator:
         suffix = random.randint(100, 999)
         return f"{username}_{suffix}"
     
-    def _search_zep_for_entity(self, entity: EntityNode) -> Dict[str, Any]:
+    def _load_graphiti_sdk(self) -> Dict[str, Any]:
+        """延迟加载 graphiti-core SDK 组件。"""
+        if self._graphiti_sdk is not None:
+            return self._graphiti_sdk
+
+        from graphiti_core.llm_client.config import LLMConfig
+        from graphiti_core.llm_client.openai_client import OpenAIClient
+        from graphiti_core.embedder.openai import OpenAIEmbedder, OpenAIEmbedderConfig
+        from graphiti_core.cross_encoder.openai_reranker_client import OpenAIRerankerClient
+
+        self._graphiti_sdk = {
+            "LLMConfig": LLMConfig,
+            "OpenAIClient": OpenAIClient,
+            "OpenAIEmbedder": OpenAIEmbedder,
+            "OpenAIEmbedderConfig": OpenAIEmbedderConfig,
+            "OpenAIRerankerClient": OpenAIRerankerClient,
+        }
+        return self._graphiti_sdk
+
+    def _get_graphiti_client(self) -> Any:
+        """延迟创建带语义搜索能力的 Graphiti 客户端。"""
+        if self._graphiti_client is not None:
+            return self._graphiti_client
+
+        sdk = self._load_graphiti_sdk()
+        llm_config = sdk["LLMConfig"](
+            api_key=Config.LLM_API_KEY,
+            model=Config.LLM_MODEL_NAME,
+            small_model=Config.LLM_MODEL_NAME,
+            base_url=Config.LLM_BASE_URL,
+        )
+        embedder_config = sdk["OpenAIEmbedderConfig"](
+            api_key=Config.LLM_API_KEY,
+            base_url=Config.LLM_BASE_URL,
+        )
+        self._graphiti_client = create_graphiti_client(
+            llm_client=sdk["OpenAIClient"](config=llm_config),
+            embedder=sdk["OpenAIEmbedder"](config=embedder_config),
+            cross_encoder=sdk["OpenAIRerankerClient"](config=llm_config),
+        )
+        return self._graphiti_client
+
+    def _search_graphiti_for_entity(self, entity: EntityNode) -> Dict[str, Any]:
         """
-        使用Zep图谱混合搜索功能获取实体相关的丰富信息
-        
-        Zep没有内置混合搜索接口，需要分别搜索edges和nodes然后合并结果。
-        使用并行请求同时搜索，提高效率。
-        
+        使用Graphiti语义搜索获取实体相关的丰富信息
+
         Args:
             entity: 实体节点对象
-            
+
         Returns:
             包含facts, node_summaries, context的字典
         """
-        import concurrent.futures
-        
-        if not self.zep_client:
-            return {"facts": [], "node_summaries": [], "context": ""}
-        
         entity_name = entity.name
-        
-        results = {
+
+        results: Dict[str, Any] = {
             "facts": [],
             "node_summaries": [],
             "context": ""
         }
-        
-        # 必须有graph_id才能进行搜索
+
         if not self.graph_id:
-            logger.debug(f"跳过Zep检索：未设置graph_id")
+            logger.debug("跳过Graphiti检索：未设置graph_id")
             return results
-        
+
         comprehensive_query = f"关于{entity_name}的所有信息、活动、事件、关系和背景"
-        
-        def search_edges():
-            """搜索边（事实/关系）- 带重试机制"""
-            max_retries = 3
-            last_exception = None
-            delay = 2.0
-            
-            for attempt in range(max_retries):
-                try:
-                    return self.zep_client.graph.search(
+
+        max_retries = 3
+        delay = 2.0
+
+        for attempt in range(max_retries):
+            try:
+                graphiti = self._get_graphiti_client()
+
+                search_results = run_graphiti_async(
+                    graphiti.search(
                         query=comprehensive_query,
-                        graph_id=self.graph_id,
-                        limit=30,
-                        scope="edges",
-                        reranker="rrf"
+                        num_results=30,
+                        group_ids=[self.graph_id],
                     )
-                except Exception as e:
-                    last_exception = e
-                    if attempt < max_retries - 1:
-                        logger.debug(f"Zep边搜索第 {attempt + 1} 次失败: {str(e)[:80]}, 重试中...")
-                        time.sleep(delay)
-                        delay *= 2
-                    else:
-                        logger.debug(f"Zep边搜索在 {max_retries} 次尝试后仍失败: {e}")
-            return None
-        
-        def search_nodes():
-            """搜索节点（实体摘要）- 带重试机制"""
-            max_retries = 3
-            last_exception = None
-            delay = 2.0
-            
-            for attempt in range(max_retries):
-                try:
-                    return self.zep_client.graph.search(
-                        query=comprehensive_query,
-                        graph_id=self.graph_id,
-                        limit=20,
-                        scope="nodes",
-                        reranker="rrf"
+                )
+
+                # Graphiti search 返回边列表，包含 fact 字段
+                all_facts: set[str] = set()
+                if isinstance(search_results, list):
+                    for edge in search_results:
+                        fact = getattr(edge, 'fact', '') or ''
+                        if fact:
+                            all_facts.add(fact)
+                results["facts"] = list(all_facts)
+
+                # 构建综合上下文
+                context_parts = []
+                if results["facts"]:
+                    context_parts.append(
+                        "事实信息:\n" + "\n".join(f"- {f}" for f in results["facts"][:20])
                     )
-                except Exception as e:
-                    last_exception = e
-                    if attempt < max_retries - 1:
-                        logger.debug(f"Zep节点搜索第 {attempt + 1} 次失败: {str(e)[:80]}, 重试中...")
-                        time.sleep(delay)
-                        delay *= 2
-                    else:
-                        logger.debug(f"Zep节点搜索在 {max_retries} 次尝试后仍失败: {e}")
-            return None
-        
-        try:
-            # 并行执行edges和nodes搜索
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-                edge_future = executor.submit(search_edges)
-                node_future = executor.submit(search_nodes)
-                
-                # 获取结果
-                edge_result = edge_future.result(timeout=30)
-                node_result = node_future.result(timeout=30)
-            
-            # 处理边搜索结果
-            all_facts = set()
-            if edge_result and hasattr(edge_result, 'edges') and edge_result.edges:
-                for edge in edge_result.edges:
-                    if hasattr(edge, 'fact') and edge.fact:
-                        all_facts.add(edge.fact)
-            results["facts"] = list(all_facts)
-            
-            # 处理节点搜索结果
-            all_summaries = set()
-            if node_result and hasattr(node_result, 'nodes') and node_result.nodes:
-                for node in node_result.nodes:
-                    if hasattr(node, 'summary') and node.summary:
-                        all_summaries.add(node.summary)
-                    if hasattr(node, 'name') and node.name and node.name != entity_name:
-                        all_summaries.add(f"相关实体: {node.name}")
-            results["node_summaries"] = list(all_summaries)
-            
-            # 构建综合上下文
-            context_parts = []
-            if results["facts"]:
-                context_parts.append("事实信息:\n" + "\n".join(f"- {f}" for f in results["facts"][:20]))
-            if results["node_summaries"]:
-                context_parts.append("相关实体:\n" + "\n".join(f"- {s}" for s in results["node_summaries"][:10]))
-            results["context"] = "\n\n".join(context_parts)
-            
-            logger.info(f"Zep混合检索完成: {entity_name}, 获取 {len(results['facts'])} 条事实, {len(results['node_summaries'])} 个相关节点")
-            
-        except concurrent.futures.TimeoutError:
-            logger.warning(f"Zep检索超时 ({entity_name})")
-        except Exception as e:
-            logger.warning(f"Zep检索失败 ({entity_name}): {e}")
-        
+                results["context"] = "\n\n".join(context_parts)
+
+                logger.info(
+                    f"Graphiti检索完成: {entity_name}, 获取 {len(results['facts'])} 条事实"
+                )
+                return results
+
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    logger.debug(
+                        f"Graphiti搜索第 {attempt + 1} 次失败: {str(e)[:80]}, 重试中..."
+                    )
+                    time.sleep(delay)
+                    delay *= 2
+                else:
+                    logger.warning(f"Graphiti检索失败 ({entity_name}): {e}")
+
         return results
     
     def _build_entity_context(self, entity: EntityNode) -> str:
@@ -417,7 +402,7 @@ class OasisProfileGenerator:
         包括：
         1. 实体本身的边信息（事实）
         2. 关联节点的详细信息
-        3. Zep混合检索到的丰富信息
+        3. Graphiti语义检索到的丰富信息
         """
         context_parts = []
         
@@ -471,17 +456,17 @@ class OasisProfileGenerator:
             if related_info:
                 context_parts.append("### 关联实体信息\n" + "\n".join(related_info))
         
-        # 4. 使用Zep混合检索获取更丰富的信息
-        zep_results = self._search_zep_for_entity(entity)
-        
-        if zep_results.get("facts"):
+        # 4. 使用Graphiti语义检索获取更丰富的信息
+        graphiti_results = self._search_graphiti_for_entity(entity)
+
+        if graphiti_results.get("facts"):
             # 去重：排除已存在的事实
-            new_facts = [f for f in zep_results["facts"] if f not in existing_facts]
+            new_facts = [f for f in graphiti_results["facts"] if f not in existing_facts]
             if new_facts:
-                context_parts.append("### Zep检索到的事实信息\n" + "\n".join(f"- {f}" for f in new_facts[:15]))
-        
-        if zep_results.get("node_summaries"):
-            context_parts.append("### Zep检索到的相关节点\n" + "\n".join(f"- {s}" for s in zep_results["node_summaries"][:10]))
+                context_parts.append("### 检索到的补充事实信息\n" + "\n".join(f"- {f}" for f in new_facts[:15]))
+
+        if graphiti_results.get("node_summaries"):
+            context_parts.append("### 检索到的相关节点\n" + "\n".join(f"- {s}" for s in graphiti_results["node_summaries"][:10]))
         
         return "\n\n".join(context_parts)
     
@@ -844,7 +829,7 @@ class OasisProfileGenerator:
             }
     
     def set_graph_id(self, graph_id: str):
-        """设置图谱ID用于Zep检索"""
+        """设置图谱ID用于Graphiti检索"""
         self.graph_id = graph_id
     
     def generate_profiles_from_entities(
@@ -864,7 +849,7 @@ class OasisProfileGenerator:
             entities: 实体列表
             use_llm: 是否使用LLM生成详细人设
             progress_callback: 进度回调函数 (current, total, message)
-            graph_id: 图谱ID，用于Zep检索获取更丰富上下文
+            graph_id: 图谱ID，用于Graphiti检索获取更丰富上下文
             parallel_count: 并行生成数量，默认5
             realtime_output_path: 实时写入的文件路径（如果提供，每生成一个就写入一次）
             output_platform: 输出平台格式 ("reddit" 或 "twitter")
@@ -875,7 +860,7 @@ class OasisProfileGenerator:
         import concurrent.futures
         from threading import Lock
         
-        # 设置graph_id用于Zep检索
+        # 设置graph_id用于Graphiti检索
         if graph_id:
             self.graph_id = graph_id
         

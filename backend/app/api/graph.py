@@ -30,6 +30,17 @@ def allowed_file(filename: str) -> bool:
     return ext in Config.ALLOWED_EXTENSIONS
 
 
+def _graph_builder_config_errors() -> list[str]:
+    """检查 Graphiti/Neo4j 图谱构建所需配置。"""
+    required_fields = {
+        "LLM_API_KEY": Config.LLM_API_KEY,
+        "NEO4J_URI": Config.NEO4J_URI,
+        "NEO4J_USER": Config.NEO4J_USER,
+        "NEO4J_PASSWORD": Config.NEO4J_PASSWORD,
+    }
+    return [f"{field_name}未配置" for field_name, value in required_fields.items() if not value]
+
+
 # ============== 项目管理接口 ==============
 
 @graph_bp.route('/project/<project_id>', methods=['GET'])
@@ -283,9 +294,7 @@ def build_graph():
         logger.info("=== 开始构建图谱 ===")
         
         # 检查配置
-        errors = []
-        if not Config.ZEP_API_KEY:
-            errors.append("ZEP_API_KEY未配置")
+        errors = _graph_builder_config_errors()
         if errors:
             logger.error(f"配置错误: {errors}")
             return jsonify({
@@ -382,7 +391,7 @@ def build_graph():
                 )
                 
                 # 创建图谱构建服务
-                builder = GraphBuilderService(api_key=Config.ZEP_API_KEY)
+                builder = GraphBuilderService()
                 
                 # 分块
                 task_manager.update_task(
@@ -400,7 +409,7 @@ def build_graph():
                 # 创建图谱
                 task_manager.update_task(
                     task_id,
-                    message="创建Zep图谱...",
+                    message="初始化 Graphiti 图谱...",
                     progress=10
                 )
                 graph_id = builder.create_graph(name=graph_name)
@@ -439,10 +448,10 @@ def build_graph():
                     progress_callback=add_progress_callback
                 )
                 
-                # 等待Zep处理完成（查询每个episode的processed状态）
+                # Graphiti 写入在服务层已同步完成，这里只保留进度桥接
                 task_manager.update_task(
                     task_id,
-                    message="等待Zep处理数据...",
+                    message="等待 Graphiti 写入完成...",
                     progress=55
                 )
                 
@@ -567,13 +576,14 @@ def get_graph_data(graph_id: str):
     获取图谱数据（节点和边）
     """
     try:
-        if not Config.ZEP_API_KEY:
+        errors = _graph_builder_config_errors()
+        if errors:
             return jsonify({
                 "success": False,
-                "error": "ZEP_API_KEY未配置"
+                "error": "配置错误: " + "; ".join(errors)
             }), 500
         
-        builder = GraphBuilderService(api_key=Config.ZEP_API_KEY)
+        builder = GraphBuilderService()
         graph_data = builder.get_graph_data(graph_id)
         
         return jsonify({
@@ -592,16 +602,17 @@ def get_graph_data(graph_id: str):
 @graph_bp.route('/delete/<graph_id>', methods=['DELETE'])
 def delete_graph(graph_id: str):
     """
-    删除Zep图谱
+    删除图谱
     """
     try:
-        if not Config.ZEP_API_KEY:
+        errors = _graph_builder_config_errors()
+        if errors:
             return jsonify({
                 "success": False,
-                "error": "ZEP_API_KEY未配置"
+                "error": "配置错误: " + "; ".join(errors)
             }), 500
         
-        builder = GraphBuilderService(api_key=Config.ZEP_API_KEY)
+        builder = GraphBuilderService()
         builder.delete_graph(graph_id)
         
         return jsonify({

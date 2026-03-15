@@ -32,9 +32,10 @@ class Config:
     LLM_BASE_URL = os.environ.get('LLM_BASE_URL', 'https://api.openai.com/v1')
     LLM_MODEL_NAME = os.environ.get('LLM_MODEL_NAME', 'gpt-4o-mini')
     
-    # Zep配置
-    ZEP_API_KEY = os.environ.get('ZEP_API_KEY')
-    
+    # Neo4j配置（Phase 1 图谱后端迁移）
+    NEO4J_URI = os.environ.get('NEO4J_URI', 'bolt://localhost:7687')
+    NEO4J_USER = os.environ.get('NEO4J_USER', 'neo4j')
+    NEO4J_PASSWORD = os.environ.get('NEO4J_PASSWORD', 'password')
     # 文件上传配置
     MAX_CONTENT_LENGTH = 50 * 1024 * 1024  # 50MB
     UPLOAD_FOLDER = os.path.join(os.path.dirname(__file__), '../uploads')
@@ -69,7 +70,32 @@ class Config:
         errors = []
         if not cls.LLM_API_KEY:
             errors.append("LLM_API_KEY 未配置")
-        if not cls.ZEP_API_KEY:
-            errors.append("ZEP_API_KEY 未配置")
-        return errors
 
+        neo4j_required_fields = {
+            'NEO4J_URI': cls.NEO4J_URI,
+            'NEO4J_USER': cls.NEO4J_USER,
+            'NEO4J_PASSWORD': cls.NEO4J_PASSWORD,
+        }
+        for field_name, field_value in neo4j_required_fields.items():
+            if not field_value:
+                errors.append(f"{field_name} 未配置")
+
+        if all(neo4j_required_fields.values()):
+            driver = None
+            try:
+                from neo4j import GraphDatabase
+
+                driver = GraphDatabase.driver(
+                    cls.NEO4J_URI,
+                    auth=(cls.NEO4J_USER, cls.NEO4J_PASSWORD),
+                    connection_timeout=5,
+                )
+                driver.verify_connectivity()
+            except ImportError:
+                errors.append("neo4j 依赖未安装")
+            except Exception as exc:
+                errors.append(f"Neo4j 连接失败: {exc}")
+            finally:
+                if driver is not None:
+                    driver.close()
+        return errors

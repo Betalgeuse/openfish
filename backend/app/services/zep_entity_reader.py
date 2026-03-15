@@ -1,17 +1,23 @@
 """
 Zep实体读取与过滤服务
-从Zep图谱中读取节点，筛选出符合预定义实体类型的节点
+从图谱中读取节点，筛选出符合预定义实体类型的节点。
+当前实现优先通过 Neo4j / Graphiti 兼容层读取，但继续保留原有接口与返回结构。
 """
 
 import time
 from typing import Dict, Any, List, Optional, Set, Callable, TypeVar
 from dataclasses import dataclass, field
 
-from zep_cloud.client import Zep
-
 from ..config import Config
 from ..utils.logger import get_logger
-from ..utils.zep_paging import fetch_all_nodes, fetch_all_edges
+from ..utils.zep_paging import (
+    close_graph_reader,
+    create_neo4j_graph_reader,
+    fetch_all_edges,
+    fetch_all_nodes,
+    fetch_node_by_uuid,
+    fetch_node_edges,
+)
 
 logger = get_logger('mirofish.zep_entity_reader')
 
@@ -73,17 +79,30 @@ class ZepEntityReader:
     Zep实体读取与过滤服务
     
     主要功能：
-    1. 从Zep图谱读取所有节点
+    1. 从图谱读取所有节点
     2. 筛选出符合预定义实体类型的节点（Labels不只是Entity的节点）
     3. 获取每个实体的相关边和关联节点信息
     """
     
     def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or Config.ZEP_API_KEY
-        if not self.api_key:
-            raise ValueError("ZEP_API_KEY 未配置")
-        
-        self.client = Zep(api_key=self.api_key)
+        self.api_key = api_key
+
+        required_fields = {
+            "NEO4J_URI": Config.NEO4J_URI,
+            "NEO4J_USER": Config.NEO4J_USER,
+            "NEO4J_PASSWORD": Config.NEO4J_PASSWORD,
+        }
+        missing_fields = [field_name for field_name, field_value in required_fields.items() if not field_value]
+        if missing_fields:
+            raise ValueError(f"Neo4j 配置未完成: {', '.join(missing_fields)}")
+
+        self.client = create_neo4j_graph_reader()
+
+    def __del__(self) -> None:
+        try:
+            close_graph_reader(self.client)
+        except Exception:
+            pass
     
     def _call_with_retry(
         self, 
@@ -93,7 +112,7 @@ class ZepEntityReader:
         initial_delay: float = 2.0
     ) -> T:
         """
-        带重试机制的Zep API调用
+        带重试机制的图谱读取调用
         
         Args:
             func: 要执行的函数（无参数的lambda或callable）
@@ -114,13 +133,13 @@ class ZepEntityReader:
                 last_exception = e
                 if attempt < max_retries - 1:
                     logger.warning(
-                        f"Zep {operation_name} 第 {attempt + 1} 次尝试失败: {str(e)[:100]}, "
+                        f"图谱读取 {operation_name} 第 {attempt + 1} 次尝试失败: {str(e)[:100]}, "
                         f"{delay:.1f}秒后重试..."
                     )
                     time.sleep(delay)
                     delay *= 2  # 指数退避
                 else:
-                    logger.error(f"Zep {operation_name} 在 {max_retries} 次尝试后仍失败: {str(e)}")
+                    logger.error(f"图谱读取 {operation_name} 在 {max_retries} 次尝试后仍失败: {str(e)}")
         
         raise last_exception
     
@@ -179,7 +198,7 @@ class ZepEntityReader:
         logger.info(f"共获取 {len(edges_data)} 条边")
         return edges_data
     
-    def get_node_edges(self, node_uuid: str) -> List[Dict[str, Any]]:
+    def get_node_edges(self, node_uuid: str, graph_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """
         获取指定节点的所有相关边（带重试机制）
         
@@ -190,9 +209,9 @@ class ZepEntityReader:
             边列表
         """
         try:
-            # 使用重试机制调用Zep API
+            # 统一走兼容层：Zep client 使用旧 SDK；Neo4j reader 直接查 group_id/RELATES_TO
             edges = self._call_with_retry(
-                func=lambda: self.client.graph.node.get_entity_edges(node_uuid=node_uuid),
+                func=lambda: fetch_node_edges(self.client, graph_id, node_uuid),
                 operation_name=f"获取节点边(node={node_uuid[:8]}...)"
             )
             
@@ -346,9 +365,9 @@ class ZepEntityReader:
             EntityNode或None
         """
         try:
-            # 使用重试机制获取节点
+            # 统一走兼容层：Zep client 使用旧 SDK；Neo4j reader 按 uuid/group_id 查 Entity
             node = self._call_with_retry(
-                func=lambda: self.client.graph.node.get(uuid_=entity_uuid),
+                func=lambda: fetch_node_by_uuid(self.client, graph_id, entity_uuid),
                 operation_name=f"获取节点详情(uuid={entity_uuid[:8]}...)"
             )
             
@@ -356,7 +375,7 @@ class ZepEntityReader:
                 return None
             
             # 获取节点的边
-            edges = self.get_node_edges(entity_uuid)
+            edges = self.get_node_edges(entity_uuid, graph_id)
             
             # 获取所有节点用于关联查找
             all_nodes = self.get_all_nodes(graph_id)
@@ -433,5 +452,3 @@ class ZepEntityReader:
             enrich_with_edges=enrich_with_edges
         )
         return result.entities
-
-
