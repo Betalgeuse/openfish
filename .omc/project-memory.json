@@ -137,14 +137,26 @@
   "hotPaths": [
     {
       "path": "backend/app/api/report.py",
-      "accessCount": 5,
-      "lastAccessed": 1773649505168,
+      "accessCount": 6,
+      "lastAccessed": 1773649525246,
       "type": "file"
     },
     {
       "path": "backend/app/api/graph.py",
-      "accessCount": 3,
-      "lastAccessed": 1773649474284,
+      "accessCount": 5,
+      "lastAccessed": 1773649542780,
+      "type": "file"
+    },
+    {
+      "path": "backend/app/services/simulation_manager.py",
+      "accessCount": 1,
+      "lastAccessed": 1773649566802,
+      "type": "file"
+    },
+    {
+      "path": "backend/app/models/project.py",
+      "accessCount": 1,
+      "lastAccessed": 1773649567416,
       "type": "file"
     }
   ],

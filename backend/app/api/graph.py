@@ -470,8 +470,9 @@ def build_graph():
                     progress=95
                 )
                 graph_data = builder.get_graph_data(graph_id)
-                
-                # 更新项目状态
+
+                # Only assign graph_id after successful data retrieval
+                project.graph_id = graph_id
                 project.status = ProjectStatus.GRAPH_COMPLETED
                 ProjectManager.save_project(project)
                 
@@ -495,12 +496,13 @@ def build_graph():
                 )
                 
             except Exception as e:
-                # 更新项目状态为失败
+                # 更新项目状态为失败，并还原之前的 graph_id 避免暴露失败图谱
                 build_logger.error(f"[{task_id}] 图谱构建失败: {str(e)}")
                 build_logger.debug(traceback.format_exc())
-                
+
                 project.status = ProjectStatus.FAILED
                 project.error = str(e)
+                project.graph_id = prev_graph_id  # restore previous graph_id on failure
                 ProjectManager.save_project(project)
                 
                 task_manager.update_task(

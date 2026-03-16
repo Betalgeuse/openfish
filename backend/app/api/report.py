@@ -23,17 +23,29 @@ def _resolve_graph_id(state, project, manager=None):
     """
     Resolve the authoritative graph_id for report operations.
 
-    Prefers project.graph_id when it has data and state.graph_id is empty
-    or stale (differs from the project's current graph). Performs a low-risk
-    sync of state.graph_id to the chosen graph when they diverge.
+    Only switches to (and syncs from) project.graph_id when the project graph
+    is usable (status GRAPH_COMPLETED) AND the simulation's graph_id is empty
+    or stale (differs from the project's current graph).  A non-empty
+    simulation graph_id that already points to a valid graph is preserved.
 
     Returns the resolved graph_id, or None if neither source has one.
     """
     project_gid = project.graph_id if project else None
     state_gid = state.graph_id if state else None
 
-    if project_gid and (not state_gid or state_gid != project_gid):
-        # project has a graph and state is empty or stale – use project's
+    # Project graph is considered usable only when it completed successfully.
+    project_graph_usable = bool(
+        project_gid
+        and project is not None
+        and project.status == ProjectStatus.GRAPH_COMPLETED
+    )
+
+    # State graph is stale/empty when it is missing or differs from the
+    # project's authoritative (completed) graph_id.
+    state_stale_or_empty = not state_gid or (project_gid and state_gid != project_gid)
+
+    if project_graph_usable and state_stale_or_empty:
+        # Sync state to the usable project graph (low-risk write)
         if manager and state and state_gid != project_gid:
             state.graph_id = project_gid
             manager._save_simulation_state(state)
@@ -43,6 +55,7 @@ def _resolve_graph_id(state, project, manager=None):
             )
         return project_gid
 
+    # Fall back: prefer whatever non-empty id is available
     return state_gid or project_gid
 
 
