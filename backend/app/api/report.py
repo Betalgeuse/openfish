@@ -12,7 +12,7 @@ from . import report_bp
 from ..config import Config
 from ..services.report_agent import ReportAgent, ReportManager, ReportStatus
 from ..services.simulation_manager import SimulationManager
-from ..models.project import ProjectManager
+from ..models.project import ProjectManager, ProjectStatus
 from ..models.task import TaskManager, TaskStatus
 from ..utils.logger import get_logger
 
@@ -554,7 +554,7 @@ def chat_with_report_agent():
                 "error": f"项目不存在: {state.project_id}"
             }), 404
         
-        graph_id = state.graph_id or project.graph_id
+        graph_id = _resolve_graph_id(state, project, manager)
         if not graph_id:
             return jsonify({
                 "success": False,

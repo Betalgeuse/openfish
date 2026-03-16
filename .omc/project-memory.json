@@ -137,14 +137,14 @@
   "hotPaths": [
     {
       "path": "backend/app/api/report.py",
-      "accessCount": 3,
-      "lastAccessed": 1773649449279,
+      "accessCount": 5,
+      "lastAccessed": 1773649505168,
       "type": "file"
     },
     {
       "path": "backend/app/api/graph.py",
-      "accessCount": 1,
-      "lastAccessed": 1773649362966,
+      "accessCount": 3,
+      "lastAccessed": 1773649474284,
       "type": "file"
     }
   ],

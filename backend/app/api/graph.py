@@ -382,17 +382,19 @@ def build_graph():
         # 启动后台任务
         def build_task():
             build_logger = get_logger('mirofish.build')
+            # Preserve the previous graph_id so we can restore it on failure
+            prev_graph_id = project.graph_id
             try:
                 build_logger.info(f"[{task_id}] 开始构建图谱...")
                 task_manager.update_task(
-                    task_id, 
+                    task_id,
                     status=TaskStatus.PROCESSING,
                     message="初始化图谱构建服务..."
                 )
-                
+
                 # 创建图谱构建服务
                 builder = GraphBuilderService()
-                
+
                 # 分块
                 task_manager.update_task(
                     task_id,
@@ -400,23 +402,19 @@ def build_graph():
                     progress=5
                 )
                 chunks = TextProcessor.split_text(
-                    text, 
-                    chunk_size=chunk_size, 
+                    text,
+                    chunk_size=chunk_size,
                     overlap=chunk_overlap
                 )
                 total_chunks = len(chunks)
-                
-                # 创建图谱
+
+                # 创建图谱（不提前写入 project.graph_id，待数据验证后再赋值）
                 task_manager.update_task(
                     task_id,
                     message="初始化 Graphiti 图谱...",
                     progress=10
                 )
                 graph_id = builder.create_graph(name=graph_name)
-                
-                # 更新项目的graph_id
-                project.graph_id = graph_id
-                ProjectManager.save_project(project)
                 
                 # 设置本体
                 task_manager.update_task(
