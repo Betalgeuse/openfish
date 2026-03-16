@@ -19,6 +19,33 @@ from ..utils.logger import get_logger
 logger = get_logger('mirofish.api.report')
 
 
+def _resolve_graph_id(state, project, manager=None):
+    """
+    Resolve the authoritative graph_id for report operations.
+
+    Prefers project.graph_id when it has data and state.graph_id is empty
+    or stale (differs from the project's current graph). Performs a low-risk
+    sync of state.graph_id to the chosen graph when they diverge.
+
+    Returns the resolved graph_id, or None if neither source has one.
+    """
+    project_gid = project.graph_id if project else None
+    state_gid = state.graph_id if state else None
+
+    if project_gid and (not state_gid or state_gid != project_gid):
+        # project has a graph and state is empty or stale – use project's
+        if manager and state and state_gid != project_gid:
+            state.graph_id = project_gid
+            manager._save_simulation_state(state)
+            logger.info(
+                f"[_resolve_graph_id] synced state.graph_id "
+                f"{state_gid!r} -> {project_gid!r} for simulation {state.simulation_id}"
+            )
+        return project_gid
+
+    return state_gid or project_gid
+
+
 # ============== 报告生成接口 ==============
 
 @report_bp.route('/generate', methods=['POST'])
@@ -91,13 +118,13 @@ def generate_report():
                 "error": f"项目不存在: {state.project_id}"
             }), 404
         
-        graph_id = state.graph_id or project.graph_id
+        graph_id = _resolve_graph_id(state, project, manager)
         if not graph_id:
             return jsonify({
                 "success": False,
                 "error": "缺少图谱ID，请确保已构建图谱"
             }), 400
-        
+
         simulation_requirement = project.simulation_requirement
         if not simulation_requirement:
             return jsonify({
