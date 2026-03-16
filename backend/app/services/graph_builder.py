@@ -116,8 +116,8 @@ class GraphBuilderService:
             base_url=Config.LLM_BASE_URL,
         )
         embedder_config = sdk["OpenAIEmbedderConfig"](
-            api_key=Config.LLM_API_KEY,
-            base_url=Config.LLM_BASE_URL,
+            api_key=Config.EMBEDDING_API_KEY,
+            base_url=Config.EMBEDDING_BASE_URL,
         )
 
         self._graphiti_client = create_graphiti_client(
