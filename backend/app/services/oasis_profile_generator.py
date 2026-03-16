@@ -316,7 +316,7 @@ class OasisProfileGenerator:
             base_url=Config.LLM_BASE_URL,
         )
         self._graphiti_client = create_graphiti_client(
-            llm_client=sdk["OpenAIClient"](config=llm_config),
+            llm_client=sdk["OpenAIClient"](config=llm_config, reasoning='medium', verbosity='medium'),
             embedder=sdk["OpenAIEmbedder"](config=embedder_config),
             cross_encoder=sdk["OpenAIRerankerClient"](config=llm_config),
         )
@@ -1182,4 +1182,3 @@ class OasisProfileGenerator:
         """[已废弃] 请使用 save_profiles() 方法"""
         logger.warning("save_profiles_to_json已废弃，请使用save_profiles方法")
         self.save_profiles(profiles, file_path, platform)
-

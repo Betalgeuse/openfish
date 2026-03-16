@@ -31,6 +31,9 @@ class Config:
     LLM_API_KEY = os.environ.get('LLM_API_KEY')
     LLM_BASE_URL = os.environ.get('LLM_BASE_URL', 'https://api.openai.com/v1')
     LLM_MODEL_NAME = os.environ.get('LLM_MODEL_NAME', 'gpt-4o-mini')
+    EMBEDDING_API_KEY = os.environ.get('EMBEDDING_API_KEY', LLM_API_KEY)
+    EMBEDDING_BASE_URL = os.environ.get('EMBEDDING_BASE_URL', LLM_BASE_URL)
+    EMBEDDING_MODEL_NAME = os.environ.get('EMBEDDING_MODEL_NAME', 'text-embedding-3-small')
     
     # Neo4j配置（Phase 1 图谱后端迁移）
     NEO4J_URI = os.environ.get('NEO4J_URI', 'bolt://localhost:7687')

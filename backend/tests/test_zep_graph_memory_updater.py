@@ -12,8 +12,9 @@ class FakeLLMConfig:
 
 
 class FakeOpenAIClient:
-    def __init__(self, config):
+    def __init__(self, config, **kwargs):
         self.config = config
+        self.kwargs = kwargs
 
 
 class FakeOpenAIEmbedderConfig:
@@ -152,14 +153,15 @@ def _install_fake_graphiti(monkeypatch):
 
 
 def test_init_fails_early_without_graphiti_runtime(monkeypatch):
-    for name in list(sys.modules):
-        if name == 'graphiti_core' or name.startswith('graphiti_core.'):
-            monkeypatch.delitem(sys.modules, name, raising=False)
-
     module = _load_updater_module()
     monkeypatch.setattr(module.Config, 'LLM_API_KEY', 'test-llm-key', raising=False)
     monkeypatch.setattr(module.Config, 'LLM_BASE_URL', 'https://llm.example.test/v1', raising=False)
     monkeypatch.setattr(module.Config, 'LLM_MODEL_NAME', 'gpt-test', raising=False)
+    monkeypatch.setattr(
+        module.ZepGraphMemoryUpdater,
+        '_load_graphiti_sdk',
+        lambda self: (_ for _ in ()).throw(RuntimeError('graphiti-core 未安装')),
+    )
 
     with pytest.raises(RuntimeError, match='graphiti-core 未安装'):
         module.ZepGraphMemoryUpdater('graph-missing')

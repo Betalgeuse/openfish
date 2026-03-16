@@ -9,18 +9,25 @@ Phase 1 先提供最小共享脚手架，集中处理：
 
 from __future__ import annotations
 
+import atexit
 import asyncio
+import logging
 import os
+import threading
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, TypeVar, cast
 
 from ..config import Config
 
 T = TypeVar('T')
+logger = logging.getLogger(__name__)
 
 _DEFAULT_NEO4J_URI = 'bolt://localhost:7687'
 _DEFAULT_NEO4J_USER = 'neo4j'
 _DEFAULT_NEO4J_PASSWORD = 'password'
+_GRAPHITI_LOOP: asyncio.AbstractEventLoop | None = None
+_GRAPHITI_LOOP_THREAD: threading.Thread | None = None
+_GRAPHITI_LOOP_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -67,6 +74,62 @@ def create_graphiti_client(config_cls: type[Config] = Config, **kwargs: Any) -> 
     return Graphiti(**graphiti_kwargs)
 
 
+def _ensure_graphiti_loop() -> asyncio.AbstractEventLoop:
+    """为 Graphiti async 客户端提供单一后台事件循环。"""
+
+    global _GRAPHITI_LOOP, _GRAPHITI_LOOP_THREAD
+
+    with _GRAPHITI_LOOP_LOCK:
+        if _GRAPHITI_LOOP is not None and _GRAPHITI_LOOP.is_running():
+            return _GRAPHITI_LOOP
+
+        loop = asyncio.new_event_loop()
+        ready = threading.Event()
+
+        def _run_loop() -> None:
+            asyncio.set_event_loop(loop)
+            ready.set()
+            loop.run_forever()
+            try:
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            except Exception:
+                logger.debug('shutdown_asyncgens failed', exc_info=True)
+            finally:
+                asyncio.set_event_loop(None)
+                loop.close()
+
+        thread = threading.Thread(
+            target=_run_loop,
+            name='graphiti-runtime-loop',
+            daemon=True,
+        )
+        thread.start()
+        ready.wait()
+
+        _GRAPHITI_LOOP = loop
+        _GRAPHITI_LOOP_THREAD = thread
+        return loop
+
+
+def _shutdown_graphiti_loop() -> None:
+    global _GRAPHITI_LOOP, _GRAPHITI_LOOP_THREAD
+
+    with _GRAPHITI_LOOP_LOCK:
+        loop = _GRAPHITI_LOOP
+        thread = _GRAPHITI_LOOP_THREAD
+        if loop is None:
+            return
+        if loop.is_running():
+            loop.call_soon_threadsafe(loop.stop)
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5)
+        _GRAPHITI_LOOP = None
+        _GRAPHITI_LOOP_THREAD = None
+
+
+atexit.register(_shutdown_graphiti_loop)
+
+
 def run_graphiti_async(task: Awaitable[T] | Callable[[], Awaitable[T]]) -> T:
     """在同步代码中执行 Graphiti 异步调用。
 
@@ -76,19 +139,9 @@ def run_graphiti_async(task: Awaitable[T] | Callable[[], Awaitable[T]]) -> T:
     """
 
     awaitable = task() if callable(task) else task
-    loop = asyncio.new_event_loop()
-
-    try:
-        asyncio.set_event_loop(loop)
-        return loop.run_until_complete(awaitable)
-    finally:
-        try:
-            loop.run_until_complete(loop.shutdown_asyncgens())
-        except Exception:
-            import logging
-            logging.getLogger(__name__).debug('shutdown_asyncgens failed', exc_info=True)
-        asyncio.set_event_loop(None)
-        loop.close()
+    loop = _ensure_graphiti_loop()
+    future = asyncio.run_coroutine_threadsafe(awaitable, loop)
+    return future.result()
 
 
 def close_graphiti_client(client: Any) -> None:

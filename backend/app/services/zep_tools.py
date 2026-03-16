@@ -493,7 +493,7 @@ class ZepToolsService:
             base_url=Config.LLM_BASE_URL,
         )
         self._graphiti_client = create_graphiti_client(
-            llm_client=sdk["OpenAIClient"](config=llm_config),
+            llm_client=sdk["OpenAIClient"](config=llm_config, reasoning='medium', verbosity='medium'),
             embedder=sdk["OpenAIEmbedder"](config=embedder_config),
             cross_encoder=sdk["OpenAIRerankerClient"](config=llm_config),
         )
