@@ -1,0 +1,170 @@
+{
+  "version": "1.0.0",
+  "lastScanned": 1773649336934,
+  "projectRoot": "/Users/zayden/Documents/agent_folder/MiroFish/.omx/team/implement-the-exact-stale-grap/worktrees/worker-1",
+  "techStack": {
+    "languages": [
+      {
+        "name": "JavaScript/TypeScript",
+        "version": ">=18.0.0",
+        "confidence": "high",
+        "markers": [
+          "package.json"
+        ]
+      }
+    ],
+    "frameworks": [],
+    "packageManager": "npm",
+    "runtime": "Node.js 18.0.0"
+  },
+  "build": {
+    "buildCommand": "npm run build",
+    "testCommand": null,
+    "lintCommand": null,
+    "devCommand": "npm run dev",
+    "scripts": {
+      "setup": "npm install && cd frontend && npm install",
+      "setup:backend": "cd backend && uv sync",
+      "setup:all": "npm run setup && npm run setup:backend",
+      "dev": "concurrently --kill-others -n \"backend,frontend\" -c \"green,cyan\" \"npm run backend\" \"npm run frontend\"",
+      "backend": "cd backend && uv run python run.py",
+      "frontend": "cd frontend && npm run dev",
+      "build": "cd frontend && npm run build"
+    }
+  },
+  "conventions": {
+    "namingStyle": null,
+    "importStyle": null,
+    "testPattern": null,
+    "fileOrganization": null
+  },
+  "structure": {
+    "isMonorepo": false,
+    "workspaces": [],
+    "mainDirectories": [
+      "static"
+    ],
+    "gitBranches": {
+      "defaultBranch": "main",
+      "branchingStrategy": null
+    }
+  },
+  "customNotes": [],
+  "directoryMap": {
+    "backend": {
+      "path": "backend",
+      "purpose": null,
+      "fileCount": 4,
+      "lastAccessed": 1773649336919,
+      "keyFiles": [
+        "pyproject.toml",
+        "requirements.txt",
+        "run.py",
+        "uv.lock"
+      ]
+    },
+    "frontend": {
+      "path": "frontend",
+      "purpose": null,
+      "fileCount": 5,
+      "lastAccessed": 1773649336919,
+      "keyFiles": [
+        "index.html",
+        "package-lock.json",
+        "package.json",
+        "vite.config.js"
+      ]
+    },
+    "static": {
+      "path": "static",
+      "purpose": "Static files",
+      "fileCount": 0,
+      "lastAccessed": 1773649336919,
+      "keyFiles": []
+    },
+    "backend/app": {
+      "path": "backend/app",
+      "purpose": "Application code",
+      "fileCount": 2,
+      "lastAccessed": 1773649336924,
+      "keyFiles": [
+        "__init__.py",
+        "config.py"
+      ]
+    },
+    "backend/scripts": {
+      "path": "backend/scripts",
+      "purpose": "Build/utility scripts",
+      "fileCount": 5,
+      "lastAccessed": 1773649336925,
+      "keyFiles": [
+        "action_logger.py",
+        "run_parallel_simulation.py",
+        "run_reddit_simulation.py"
+      ]
+    },
+    "backend/tests": {
+      "path": "backend/tests",
+      "purpose": "Test files",
+      "fileCount": 3,
+      "lastAccessed": 1773649336925,
+      "keyFiles": [
+        "test_graphiti_runtime.py",
+        "test_zep_graph_memory_updater.py",
+        "test_zep_paging.py"
+      ]
+    },
+    "frontend/public": {
+      "path": "frontend/public",
+      "purpose": "Public files",
+      "fileCount": 1,
+      "lastAccessed": 1773649336925,
+      "keyFiles": [
+        "icon.png"
+      ]
+    },
+    "frontend/src": {
+      "path": "frontend/src",
+      "purpose": "Source code",
+      "fileCount": 2,
+      "lastAccessed": 1773649336925,
+      "keyFiles": [
+        "App.vue",
+        "main.js"
+      ]
+    }
+  },
+  "hotPaths": [
+    {
+      "path": "backend/app/api/report.py",
+      "accessCount": 6,
+      "lastAccessed": 1773649525246,
+      "type": "file"
+    },
+    {
+      "path": "backend/app/api/graph.py",
+      "accessCount": 5,
+      "lastAccessed": 1773649542780,
+      "type": "file"
+    },
+    {
+      "path": "backend/tests/test_report_graph_resolution.py",
+      "accessCount": 2,
+      "lastAccessed": 1773649754190,
+      "type": "file"
+    },
+    {
+      "path": "backend/app/services/simulation_manager.py",
+      "accessCount": 1,
+      "lastAccessed": 1773649566802,
+      "type": "file"
+    },
+    {
+      "path": "backend/app/models/project.py",
+      "accessCount": 1,
+      "lastAccessed": 1773649567416,
+      "type": "file"
+    }
+  ],
+  "userDirectives": []
+}

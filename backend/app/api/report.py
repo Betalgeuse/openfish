@@ -12,11 +12,51 @@ from . import report_bp
 from ..config import Config
 from ..services.report_agent import ReportAgent, ReportManager, ReportStatus
 from ..services.simulation_manager import SimulationManager
-from ..models.project import ProjectManager
+from ..models.project import ProjectManager, ProjectStatus
 from ..models.task import TaskManager, TaskStatus
 from ..utils.logger import get_logger
 
 logger = get_logger('mirofish.api.report')
+
+
+def _resolve_graph_id(state, project, manager=None):
+    """
+    Resolve the authoritative graph_id for report operations.
+
+    Only switches to (and syncs from) project.graph_id when the project graph
+    is usable (status GRAPH_COMPLETED) AND the simulation's graph_id is empty
+    or stale (differs from the project's current graph).  A non-empty
+    simulation graph_id that already points to a valid graph is preserved.
+
+    Returns the resolved graph_id, or None if neither source has one.
+    """
+    project_gid = project.graph_id if project else None
+    state_gid = state.graph_id if state else None
+
+    # Project graph is considered usable only when it completed successfully.
+    project_graph_usable = bool(
+        project_gid
+        and project is not None
+        and project.status == ProjectStatus.GRAPH_COMPLETED
+    )
+
+    # State graph is stale/empty when it is missing or differs from the
+    # project's authoritative (completed) graph_id.
+    state_stale_or_empty = not state_gid or (project_gid and state_gid != project_gid)
+
+    if project_graph_usable and state_stale_or_empty:
+        # Sync state to the usable project graph (low-risk write)
+        if manager and state and state_gid != project_gid:
+            state.graph_id = project_gid
+            manager._save_simulation_state(state)
+            logger.info(
+                f"[_resolve_graph_id] synced state.graph_id "
+                f"{state_gid!r} -> {project_gid!r} for simulation {state.simulation_id}"
+            )
+        return project_gid
+
+    # Fall back: prefer whatever non-empty id is available
+    return state_gid or project_gid
 
 
 # ============== 报告生成接口 ==============
@@ -91,13 +131,13 @@ def generate_report():
                 "error": f"项目不存在: {state.project_id}"
             }), 404
         
-        graph_id = state.graph_id or project.graph_id
+        graph_id = _resolve_graph_id(state, project, manager)
         if not graph_id:
             return jsonify({
                 "success": False,
                 "error": "缺少图谱ID，请确保已构建图谱"
             }), 400
-        
+
         simulation_requirement = project.simulation_requirement
         if not simulation_requirement:
             return jsonify({
@@ -527,7 +567,7 @@ def chat_with_report_agent():
                 "error": f"项目不存在: {state.project_id}"
             }), 404
         
-        graph_id = state.graph_id or project.graph_id
+        graph_id = _resolve_graph_id(state, project, manager)
         if not graph_id:
             return jsonify({
                 "success": False,

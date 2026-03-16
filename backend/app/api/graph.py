@@ -382,17 +382,19 @@ def build_graph():
         # 启动后台任务
         def build_task():
             build_logger = get_logger('mirofish.build')
+            # Preserve the previous graph_id so we can restore it on failure
+            prev_graph_id = project.graph_id
             try:
                 build_logger.info(f"[{task_id}] 开始构建图谱...")
                 task_manager.update_task(
-                    task_id, 
+                    task_id,
                     status=TaskStatus.PROCESSING,
                     message="初始化图谱构建服务..."
                 )
-                
+
                 # 创建图谱构建服务
                 builder = GraphBuilderService()
-                
+
                 # 分块
                 task_manager.update_task(
                     task_id,
@@ -400,23 +402,19 @@ def build_graph():
                     progress=5
                 )
                 chunks = TextProcessor.split_text(
-                    text, 
-                    chunk_size=chunk_size, 
+                    text,
+                    chunk_size=chunk_size,
                     overlap=chunk_overlap
                 )
                 total_chunks = len(chunks)
-                
-                # 创建图谱
+
+                # 创建图谱（不提前写入 project.graph_id，待数据验证后再赋值）
                 task_manager.update_task(
                     task_id,
                     message="初始化 Graphiti 图谱...",
                     progress=10
                 )
                 graph_id = builder.create_graph(name=graph_name)
-                
-                # 更新项目的graph_id
-                project.graph_id = graph_id
-                ProjectManager.save_project(project)
                 
                 # 设置本体
                 task_manager.update_task(
@@ -472,8 +470,9 @@ def build_graph():
                     progress=95
                 )
                 graph_data = builder.get_graph_data(graph_id)
-                
-                # 更新项目状态
+
+                # Only assign graph_id after successful data retrieval
+                project.graph_id = graph_id
                 project.status = ProjectStatus.GRAPH_COMPLETED
                 ProjectManager.save_project(project)
                 
@@ -497,12 +496,13 @@ def build_graph():
                 )
                 
             except Exception as e:
-                # 更新项目状态为失败
+                # 更新项目状态为失败，并还原之前的 graph_id 避免暴露失败图谱
                 build_logger.error(f"[{task_id}] 图谱构建失败: {str(e)}")
                 build_logger.debug(traceback.format_exc())
-                
+
                 project.status = ProjectStatus.FAILED
                 project.error = str(e)
+                project.graph_id = prev_graph_id  # restore previous graph_id on failure
                 ProjectManager.save_project(project)
                 
                 task_manager.update_task(
