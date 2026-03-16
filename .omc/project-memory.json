@@ -148,6 +148,12 @@
       "type": "file"
     },
     {
+      "path": "backend/tests/test_report_graph_resolution.py",
+      "accessCount": 2,
+      "lastAccessed": 1773649754190,
+      "type": "file"
+    },
+    {
       "path": "backend/app/services/simulation_manager.py",
       "accessCount": 1,
       "lastAccessed": 1773649566802,
@@ -157,12 +163,6 @@
       "path": "backend/app/models/project.py",
       "accessCount": 1,
       "lastAccessed": 1773649567416,
-      "type": "file"
-    },
-    {
-      "path": "backend/tests/test_report_graph_resolution.py",
-      "accessCount": 1,
-      "lastAccessed": 1773649626921,
       "type": "file"
     }
   ],
