@@ -1,0 +1,7 @@
+{
+  "tool_name": "Bash",
+  "tool_input_preview": "{\"command\":\"omx team api transition-task-status --input '{\\\"team_name\\\":\\\"implement-the-exact-stale-grap\\\",\\\"task_id\\\":\\\"1\\\",\\\"worker\\\":\\\"worker-1\\\",\\\"from_status\\\":\\\"in_progress\\\",\\\"to_status\\\":\\\"com...",
+  "error": "Exit code 1\n{\"schema_version\":\"1.0\",\"timestamp\":\"2026-03-16T08:31:27.919Z\",\"command\":\"omx team api transition-task-status\",\"ok\":false,\"operation\":\"transition-task-status\",\"error\":{\"code\":\"invalid_input\",\"message\":\"team_name, task_id, from, to, claim_token are required\"}}\n\n{\"schema_version\":\"1.0\",\"timestamp\":\"2026-03-16T08:31:27.919Z\",\"command\":\"omx team api transition-task-status\",\"ok\":false,\"operation\":\"transition-task-status\",\"error\":{\"code\":\"invalid_input\",\"message\":\"team_name, task_id, from,...",
+  "timestamp": "2026-03-16T08:31:27.979Z",
+  "retry_count": 3
+}
