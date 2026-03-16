@@ -134,6 +134,19 @@
       ]
     }
   },
-  "hotPaths": [],
+  "hotPaths": [
+    {
+      "path": "backend/app/api/graph.py",
+      "accessCount": 1,
+      "lastAccessed": 1773649362966,
+      "type": "file"
+    },
+    {
+      "path": "backend/app/api/report.py",
+      "accessCount": 1,
+      "lastAccessed": 1773649363021,
+      "type": "file"
+    }
+  ],
   "userDirectives": []
 }
