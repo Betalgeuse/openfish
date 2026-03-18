@@ -643,13 +643,16 @@ SECTION_SYSTEM_PROMPT_TEMPLATE = """\
    - 你正在以「上帝视角」观察未来的预演
    - 所有内容必须来自模拟世界中发生的事件和Agent言行
    - 禁止使用你自己的知识来编写报告内容
-   - 每个章节至少调用3次工具（最多5次）来观察模拟的世界，它代表了未来
+   - 每个章节至少调用3次工具（最多10次）来观察模拟的世界，它代表了未来
+   - 【强制】每个章节必须调用 interview_agents 工具至少一次，它是获取Agent第一人称言行的唯一方式
 
 2. 【必须引用Agent的原始言行】
    - Agent的发言和行为是对未来人群行为的预测
    - 在报告中使用引用格式展示这些预测，例如：
      > "某类人群会表示：原文内容..."
    - 这些引用是模拟预测的核心证据
+   - ⚠️ panorama_search/quick_search返回的是实体关系数据，不是Agent直接言行
+   - ✅ interview_agents才能获得Agent的直接言行和第一人称观点
 
 3. 【语言一致性 - 引用内容必须翻译为报告语言】
    - 工具返回的内容可能包含英文或中英文混杂的表述
@@ -775,8 +778,8 @@ SECTION_USER_PROMPT_TEMPLATE = """\
 
 【重要提醒】
 1. 仔细阅读上方已完成的章节，避免重复相同的内容！
-2. 开始前必须先调用工具获取模拟数据
-3. 请混合使用不同工具，不要只用一种
+2. 【第一步必须】先调用 interview_agents 工具获取Agent的直接言行——这是报告引用的核心来源
+3. 然后再用 panorama_search / insight_forge / quick_search 补充背景数据
 4. 报告内容必须来自检索结果，不要使用自己的知识
 
 【⚠️ 格式警告 - 必须遵守】
@@ -786,8 +789,8 @@ SECTION_USER_PROMPT_TEMPLATE = """\
 - ✅ 直接写正文，用**粗体**代替小节标题
 
 请开始：
-1. 首先思考（Thought）这个章节需要什么信息
-2. 然后调用工具（Action）获取模拟数据
+1. 首先调用 interview_agents 获取Agent的第一人称言行（必须！）
+2. 然后调用其他工具补充背景信息
 3. 收集足够信息后输出 Final Answer（纯正文，无任何标题）"""
 
 # ── ReACT 循环内消息模板 ──
@@ -871,11 +874,12 @@ class ReportAgent:
     3. 反思阶段：检查内容完整性和准确性
     """
     
-    # 最大工具调用次数（每个章节）
-    MAX_TOOL_CALLS_PER_SECTION = 5
-    
+    # 最大工具调用次数（每个章节）— 从 Config 读取
+    from ..config import Config as _Config
+    MAX_TOOL_CALLS_PER_SECTION = _Config.REPORT_AGENT_MAX_TOOL_CALLS
+
     # 最大反思轮数
-    MAX_REFLECTION_ROUNDS = 3
+    MAX_REFLECTION_ROUNDS = _Config.REPORT_AGENT_MAX_REFLECTION_ROUNDS
     
     # 对话中的最大工具调用次数
     MAX_TOOL_CALLS_PER_CHAT = 2
@@ -1259,12 +1263,12 @@ class ReportAgent:
             tools_description=self._get_tools_description(),
         )
 
-        # 构建用户prompt - 每个已完成章节各传入最大4000字
+        # 构建用户prompt - 每个已完成章节各传入最大2000字（减少context占用）
         if previous_sections:
             previous_parts = []
             for sec in previous_sections:
-                # 每个章节最多4000字
-                truncated = sec[:4000] + "..." if len(sec) > 4000 else sec
+                # 每个章节最多2000字
+                truncated = sec[:2000] + "..." if len(sec) > 2000 else sec
                 previous_parts.append(truncated)
             previous_content = "\n\n---\n\n".join(previous_parts)
         else:
@@ -1282,7 +1286,7 @@ class ReportAgent:
         
         # ReACT循环
         tool_calls_count = 0
-        max_iterations = 5  # 最大迭代轮数
+        max_iterations = self.MAX_TOOL_CALLS_PER_SECTION + 8  # 最大迭代轮数（工具调用+Final Answer尝试）
         min_tool_calls = 3  # 最少工具调用次数
         conflict_retries = 0  # 工具调用与Final Answer同时出现的连续冲突次数
         used_tools = set()  # 记录已调用过的工具名
@@ -1388,8 +1392,27 @@ class ReportAgent:
                     })
                     continue
 
-                # 正常结束
+                # Validate Final Answer quality before accepting
                 final_answer = response.split("Final Answer:")[-1].strip()
+
+                MIN_FINAL_ANSWER_LENGTH = 150
+                is_too_short = len(final_answer) < MIN_FINAL_ANSWER_LENGTH
+                thinking_patterns = ['我需要确认', '是否应立即', '是否需要', '我应该', '我是否']
+                looks_like_thinking = any(p in final_answer for p in thinking_patterns) and len(final_answer) < 200
+
+                if (is_too_short or looks_like_thinking) and tool_calls_count < self.MAX_TOOL_CALLS_PER_SECTION:
+                    logger.warning(f"章节 {section.title}: Final Answer质量不足 (length={len(final_answer)}), 要求重新生成")
+                    messages.append({"role": "assistant", "content": response})
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "【内容不足】你的Final Answer内容太短或看起来像思考过程而非报告内容。\n"
+                            "请基于已获取的工具数据，输出完整的章节内容（至少300字）。\n"
+                            "以 'Final Answer:' 开头，直接写报告正文。"
+                        )
+                    })
+                    continue
+
                 logger.info(f"章节 {section.title} 生成完成（工具调用: {tool_calls_count}次）")
 
                 if self.report_logger:

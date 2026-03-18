@@ -190,6 +190,64 @@ docker compose up -d
 
 > 在 `docker-compose.yml` 中已通过注释提供加速镜像地址，可按需替换
 
+## 🔧 离线 / 本地模型增强（openfish-manual-runtime-lmstudio 分기）
+
+> 本分支在原版基础上针对**本地 LLM / 离线运行**场景进行了一系列改进。
+
+### 1. NER 图谱构建器（替代 graphiti-core）
+
+原版依赖 `graphiti-core`，每个文本块需要 10+ 次 LLM 调用，与本地 thinking 模型（如 qwen）不兼容。本分支将其替换为基于 NER（命名实体识别）的轻量图谱构建方案：
+
+- **单次 LLM 调用**提取实体与关系，速度提升 10x
+- 直接写入 Neo4j，兼容原有 `zep_paging.py` 读取逻辑
+- 支持 MERGE 去重，跨块实体自动合并
+
+新增文件：
+```
+backend/app/storage/
+├── graph_storage.py      # 抽象接口
+├── neo4j_storage.py      # Neo4j 存储实现
+├── ner_extractor.py      # NER 提取器
+└── embedding_service.py  # OpenAI 格式嵌入服务
+```
+
+### 2. NER 提取率优化
+
+原始提示词对 ontology 类型过于严格，导致 **54.9% 的文本块返回 0 个实体**。改进后：
+
+- ontology 作为「参考指南」而非「过滤器」
+- 明确提取所有公司名、人名、法案名、监管机构等具名实体
+- 实体类型未知时自动回退到 `Organization` / `Person`
+
+效果：同一文档 **99 节点 → 253 节点（+155%），43 边 → 89 边（+107%）**
+
+### 3. CLIProxyAPI 支持
+
+通过 [CLIProxyAPI](https://github.com/lusamreth/cli-proxy-api)（本地端口 `8317`）将 Codex/GPT CLI 封装为 OpenAI 兼容接口：
+
+```env
+LLM_API_KEY=dummy-not-used
+LLM_BASE_URL=http://localhost:8317/v1
+LLM_MODEL_NAME=gpt-5.1-codex-mini
+```
+
+### 4. LLM 客户端 JSON 解析增强
+
+移除 `response_format: {"type": "json_object"}`（qwen/codex 模型不支持），改为基于括号匹配的健壮 JSON 提取，兼容带 `<think>` 推理内容的响应。
+
+### 5. ReportAgent 改进
+
+| 改进项 | 原版 | 改进后 |
+|--------|------|--------|
+| 每章节最大迭代轮数 | 硬编码 5 | `MAX_TOOL_CALLS + 8`（从 Config 读取） |
+| 上文传入长度 | 4000 字/章节 | 2000 字/章节（防止 context overflow） |
+| Final Answer 校验 | 无 | 长度 < 150 字或含思考过程文本时拒绝重试 |
+| interview_agents 使用 | 仅第 1 章节 | 每章节强制要求至少调用一次 |
+
+### 6. 前端 GraphPanel 修复
+
+修复了视图切换时图谱不渲染的问题（默认 `workbench` 模式下面板宽度为 0，导致 D3.js 以 size=0 初始化）。添加 `ResizeObserver` 监听面板尺寸变化，切换视图后自动重新渲染图谱。
+
 ## 📬 更多交流
 
 <div align="center">

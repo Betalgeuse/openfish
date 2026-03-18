@@ -801,12 +801,24 @@ const handleResize = () => {
   nextTick(renderGraph)
 }
 
+let resizeObserver = null
+
 onMounted(() => {
   window.addEventListener('resize', handleResize)
+  // Re-render when container becomes visible (e.g. panel expands from width:0)
+  if (graphContainer.value) {
+    resizeObserver = new ResizeObserver(() => {
+      if (graphContainer.value?.clientWidth > 0) {
+        nextTick(renderGraph)
+      }
+    })
+    resizeObserver.observe(graphContainer.value)
+  }
 })
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
+  if (resizeObserver) resizeObserver.disconnect()
   if (currentSimulation) {
     currentSimulation.stop()
   }
